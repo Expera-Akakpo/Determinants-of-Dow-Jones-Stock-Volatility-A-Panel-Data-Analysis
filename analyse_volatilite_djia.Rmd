@@ -1,0 +1,1445 @@
+---
+title: "Déterminants de la volatilité des actions du Dow Jones"
+subtitle: "Analyse économétrique en données de panel"
+author: "Codjo Ulrich Expéra AKAKPO \n\n esperaakakpo6@gmail.com"
+date: "24 décembre 2026"
+lang: fr
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 1
+    number_sections: true
+    latex_engine: xelatex
+  html_document:
+    toc: true
+    number_sections: true
+geometry: margin=2.5cm
+fontsize: 11pt
+header-includes:
+  - \usepackage{float}
+  - \usepackage{booktabs}
+  - \floatplacement{figure}{H}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, fig.align = "center",
+                      fig.width = 9, fig.height = 4.6, dpi = 160, comment = NA, out.width = "88%")
+options(scipen = 999, OutDec = ",")
+suppressPackageStartupMessages({
+  library(dplyr); library(tidyr); library(ggplot2); library(plm); library(zoo)
+  library(lmtest); library(sandwich); library(car); library(tseries); library(corrplot); library(gplots)
+})
+fp <- function(p) ifelse(p < 0.001, "< 0,001", formatC(p, format = "f", digits = 3, decimal.mark = ","))
+nb <- function(x, d = 3) formatC(x, format = "f", digits = d, decimal.mark = ",")
+tableau <- function(x, caption, ...) {
+  if (knitr::is_latex_output())
+    knitr::kable(x, format = "latex", booktabs = TRUE, linesep = "", position = "H",
+                 row.names = FALSE, caption = caption, ...)
+  else knitr::kable(x, row.names = FALSE, caption = caption, ...)
+}
+
+noms <- c("(Intercept)" = "Constante", lag_ret = "Rendement passé (t-1)",
+          neg_lag_ret = "Rendement négatif (t-1)", log_amihud = "Log(Amihud) (t)",
+          log_lag_amihud = "Log(Amihud) (t-1)", vix_m = "VIX", rate_10y = "Taux à 10 ans",
+          ret_mkt_m = "Rendement du marché", lag_vol_pct = "Volatilité passée (t-1)")
+dk <- function(m) vcovSCC(m, type = "HC1")
+# Tableau d'un modèle avec erreurs-types usuelles
+tab_modele <- function(m, titre) {
+  z <- summary(m)$coefficients
+  tableau(data.frame(Variable = noms[rownames(z)], Coefficient = nb(z[, 1]), `Erreur-type` = nb(z[, 2]),
+                     Statistique = nb(z[, 3], 2), `p-value` = fp(z[, 4]), check.names = FALSE),
+          paste0(titre, " (R² = ", nb(summary(m)$r.squared[1]), ")"), align = "lrrrr")
+}
+etoiles <- function(p) ifelse(p < .01, "***", ifelse(p < .05, "**", ifelse(p < .1, "*", "")))
+# Tableau comparatif avec erreurs-types de Driscoll-Kraay entre parenthèses
+tab_dk <- function(modeles, titre) {
+  z <- lapply(modeles, function(m) { x <- coeftest(m, vcov. = dk(m)); setNames(
+    paste0(nb(x[, 1]), etoiles(x[, 4]), " (", nb(x[, 2]), ")"), rownames(x)) })
+  v <- names(noms)[names(noms) %in% unlist(lapply(z, names))]; v <- c(setdiff(v, "(Intercept)"), intersect(v, "(Intercept)"))
+  d <- data.frame(Variable = c(noms[v], "R²"),
+                  sapply(seq_along(z), function(i) c(ifelse(is.na(z[[i]][v]), "–", z[[i]][v]),
+                                                    nb(summary(modeles[[i]])$r.squared[1]))))
+  names(d) <- c("Variable", names(modeles))
+  tableau(d, titre, align = paste(c("l", rep("r", length(z))), collapse = ""))
+}
+# Phrase de résultat d'un test
+res_test <- function(t, nom) cat("Résultat du test : ", nom, " = ", nb(unname(t$statistic)[1], 2),
+                                 " ; p ", ifelse(t$p.value < .001, "< 0,001", paste("=", fp(t$p.value))), ".", sep = "")
+```
+
+\newpage
+
+# Résumé {-}
+
+Cette étude examine les déterminants micro-financiers et macro-financiers de la volatilité réalisée de 30 actions du Dow Jones Industrial Average sur la période 2010–2024, à partir d'un panel cylindré de 5 370 observations entreprise-mois. Elle estime des modèles à effets aléatoires individuels et à doubles effets fixes, avec des erreurs-types de Driscoll et Kraay (1998), robustes à l'hétéroscédasticité, à l'autocorrélation et à la dépendance transversale. Au niveau macro-financier, l'indice VIX est la seule variable significative au seuil de 1 % : une hausse d'un point est associée à une augmentation d'environ 1,21 point de pourcentage de la volatilité annualisée. Au niveau micro-financier, l'illiquidité d'Amihud du mois courant est positivement liée à la volatilité une fois les effets d'entreprise et de mois contrôlés. Ce lien disparaît toutefois lorsque l'illiquidité est mesurée au mois précédent (coefficient de 0,22 ; p = 0,638). Il s'explique donc au moins en partie par la construction du ratio, qui contient les rendements absolus du même mois, et ne peut pas être interprété comme un effet de l'illiquidité sur le risque. L'effet des rendements passés est négatif mais fragile. Les effets temporels absorbent l'essentiel de la dépendance entre titres, mais l'autocorrélation des résidus invite à recourir à des modèles dynamiques.
+
+**Mots-clés :** Volatilité boursière, données de panel, Dow Jones,
+illiquidité d'Amihud, indice VIX, dépendance transversale, estimateur de
+Driscoll-Kraay.
+
+# Abstract {-}
+
+::: {lang=en}
+**Determinants of Dow Jones Stock Volatility: A Panel Data Analysis**
+
+This study examines firm-level and macro-financial determinants of the realized volatility of 30 Dow Jones Industrial Average stocks over 2010–2024, using a balanced panel of 5,370 firm-month observations. Individual random-effects and two-way fixed-effects models are estimated with Driscoll-Kraay standard errors, which are robust to heteroskedasticity, serial correlation and cross-sectional dependence. At the macro-financial level, the VIX is the only variable that remains significant at the 1% level: a one-point increase is associated with a rise of about 1.21 percentage points in annualized volatility. The ten-year Treasury yield and the market return lose their significance once standard errors are corrected. At the firm level, same-month Amihud illiquidity is positively related to volatility once firm and month effects are controlled for (coefficient of 1.54, p < 0.001). This link vanishes when illiquidity is measured in the previous month (0.22, p = 0.638). It therefore reflects, at least in part, the construction of the ratio, which contains absolute returns from the same month, and should not be read as an effect of illiquidity on risk. The effect of past returns is negative but fragile. Time effects absorb most of the cross-sectional dependence, but residuals remain serially correlated, which calls for dynamic panel models.
+
+**Keywords:** stock volatility, panel data, Dow Jones, Amihud illiquidity, VIX, cross-sectional dependence, Driscoll-Kraay standard errors.
+:::
+
+\newpage
+
+# Contexte
+
+Depuis 2010, les marchés boursiers mondiaux ont évolué dans un contexte
+d'instabilité prononcée, ponctué par la crise des dettes souveraines
+européennes, le choc sanitaire de la COVID-19 en 2020, le retour de
+tensions inflationnistes majeures et les cycles de resserrement
+monétaire de la Réserve fédérale américaine. Ces épisodes ont engendré
+d'importantes poussées de volatilité, remettant au centre des
+préoccupations financières la compréhension des mécanismes de formation
+du risque des actifs cotés. La littérature financière montre que la
+volatilité d'une action résulte d'une double influence. D'une part, elle
+dépend de facteurs propres au titre et à sa microstructure, tels que
+l'illiquidité des transactions et l'effet de levier financier. D'autre
+part, elle réagit aux conditions macro-financières globales, notamment
+l'aversion au risque des investisseurs et l'évolution des taux d'intérêt
+sans risque. C'est dans ce contexte que l'on se pose alors la question
+suivante : *dans quelle mesure les caractéristiques micro-financières et
+les facteurs macro-financiers déterminent-ils la volatilité des actions
+lorsqu'on isole l'hétérogénéité individuelle et les chocs temporels
+communs ?*
+
+**Objectifs**
+
+L'objectif global de cette recherche est d'*analyser les déterminants
+micro-financiers et macro-financiers de la volatilité des actions
+composant l'indice Dow Jones sur la période 2010–2024, en mobilisant une
+approche économétrique de panel statique permettant de contrôler
+l'hétérogénéité individuelle, les chocs temporels communs et la
+dépendance transversale entre titres.*
+
+Pour répondre à la problématique et atteindre l'objectif global, l'étude
+s'articule autour de trois objectifs spécifiques précis :
+
+- Évaluer l'impact des rendements passés, de l'illiquidité d'Amihud et
+  des conditions macro-financières sur la volatilité réalisée, en
+  contrôlant les effets fixes individuels.
+
+- Tester la présence et la significativité de l'hétérogénéité
+  individuelle et des chocs temporels communs, et mesurer l'intensité de
+  la dépendance transversale entre les 30 valeurs du Dow Jones.
+
+- Vérifier la robustesse des relations estimées à travers une batterie
+  de spécifications alternatives et de diagnostics.
+
+# Revue de littérature
+
+L'étude des déterminants de la volatilité boursière se situe au
+croisement de la théorie de l'évaluation des actifs, de la
+microstructure des marchés financiers et de la macro-finance. Cette
+section présente les fondements théoriques expliquant la formation du
+risque financier, synthétise les principaux enseignements des études
+empiriques récentes en données de panel et formule les hypothèses de
+recherche testées dans ce travail.
+
+**A. Fondements théoriques de la volatilité financière**
+
+La littérature financière identifie trois mécanismes théoriques majeurs
+pour expliquer l'évolution et la dynamique de la volatilité des actions
+cotées :\
+
+Selon le modèle fondateur de Kyle (1985), la liquidité d'un marché se
+définit par sa capacité à absorber des volumes d'ordres importants sans
+provoquer de variations excessives des prix. Lorsque la profondeur du
+marché diminue (hausse de l'illiquidité), les teneurs de marché
+élargissent leurs fourchettes de cotation pour se prémunir contre le
+risque d'asymétrie d'information (Glosten et Milgrom, 1985). Il en
+résulte une sensibilité accrue des cours aux flux de transactions.
+Amihud (2002) formalise ce lien en démontrant que l'illiquidité
+constitue un facteur de risque tarifé qui amplifie mécaniquement la
+variance des rendements boursiers. Ensuite, la théorie financière
+classique postule que la volatilité réagit de manière asymétrique au
+signe des rendements passés. Black (1976) et Christie (1982) expliquent
+ce phénomène par l'effet de levier (*leverage effect*) : une chute du
+cours boursier d'une entreprise réduit la valeur de marché de ses fonds
+propres par rapport à sa dette, ce qui accroît mécaniquement son ratio
+d'endettement et le risque perçu par les actionnaires. Complétant cette
+approche, l'hypothèse de rétroaction de la volatilité (*volatility
+feedback*) de French, Schwert et Stambaugh (1987) et Campbell et
+Hentschel (1992) soutient qu'une anticipation de hausse de la volatilité
+entraîne une augmentation de la prime de risque exigée, provoquant une
+baisse immédiate du prix de l'action. Enfin, dans le cadre des modèles
+multifactoriels d'évaluation (Ross, 1976 ; Chen, Roll et Ross, 1986), la
+volatilité des actifs individuels dépend des chocs affectant les
+variables macroéconomiques fondamentales, en particulier les taux
+d'intérêt sans risque qui déterminent le taux d'actualisation des
+dividendes futurs (Schwert, 1989). Par ailleurs, depuis les travaux de
+Mandelbrot (1963) et la modélisation ARCH d'Engle (1982), il est établi
+que la volatilité présente une forte persistance temporelle (*volatility
+clustering*) : l'arrivée séquentielle de l'information sur les marchés
+engendre une dépendance durable entre la volatilité passée et la
+volatilité présente.
+
+**B. Synthèse des travaux empiriques en données de panel**
+
+L'application des méthodes de données de panel à l'analyse de la
+volatilité boursière s'est fortement développée pour dépasser les
+limites des estimations en séries temporelles individuelles :
+
+Campbell, Lettau, Malkiel et Xu (2001) ont démontré que la volatilité
+spécifique des entreprises américaines présente une forte hétérogénéité
+transversale liée à la taille, à l'âge et au secteur d'activité,
+justifiant le recours aux modèles à effets fixes. Dans cette lignée,
+Bekaert, Hodrick et Zhang (2012) ainsi que Chordia, Roll et Subrahmanyam
+(2001) confirment sur de larges panels d'actions du NYSE et du NASDAQ
+que les chocs d'illiquidité et les baisses de rendement agrégées
+expliquent une part significative des variations temporelles de la
+volatilité idiosyncratique. Les études empiriques portant sur les crises
+financières récentes (crise de 2008, crise sanitaire de 2020) soulignent
+le rôle prépondérant des facteurs communs de sentiment. Bekaert et
+Hoerova (2014) et Bloom (2009) montrent sur des panels internationaux que les
+envolées de l'indice de volatilité implicite VIX se transmettent quasi
+instantanément à la volatilité réalisée des grandes capitalisations. De
+même, Bernanke et Kuttner (2005) et Rigobon et Sack (2004) établissent
+empiriquement que les surprises de politique monétaire et les tensions
+sur les rendements obligataires souverains (Treasury 10 ans) déclenchent
+des ajustements brusques de la volatilité boursière.
+
+**C. Formulation des hypothèses de recherche**
+
+En cohérence avec le cadre théorique et la littérature empirique
+examinée, nous formulons quatre hypothèses testables pour guider nos
+estimations sur le panel des 30 valeurs du Dow Jones :
+
+- Hypothèse 1. Les rendements passés exercent un effet négatif,
+  significatif sur la volatilité réalisée.
+
+- Hypothèse 2. Une hausse de l’illiquidité d’Amihud entraîne une
+  augmentation significative de la volatilité réalisée.
+
+- Hypothèse 3. L’aversion au risque globale (indice VIX) et le taux
+  d’intérêt souverain à 10 ans influencent positivement et
+  significativement la volatilité des actions du Dow Jones.
+
+- Hypothèse 4. Il existe une hétérogénéité individuelle significative
+  entre les 30 titres ainsi qu’une dépendance transversale liée à des
+  chocs temporels communs.
+
+# Présentation et sources des données
+
+**A. Structure et dimension du panel**
+
+L'analyse empirique repose sur un panel cylindré composé des 30
+entreprises multinationales constituant l'indice boursier Dow Jones
+Industrial Average (DJIA), observées à une fréquence mensuelle de
+janvier 2010 à décembre 2024. La composition retenue est celle en vigueur
+depuis le 29 juin 2026, date à laquelle Alphabet a remplacé Verizon ; elle
+est appliquée rétrospectivement à toute la période. L'échantillon regroupe les N = 30 valeurs
+phares de la cote américaine (Apple, Microsoft, JPMorgan Chase, Goldman
+Sachs, Johnson & Johnson, Walmart, Chevron, Boeing, Caterpillar, Nvidia,
+Visa, etc.). Ce choix présente un double avantage. D'une part, ces
+titres bénéficient d'une cotation continue et d'une liquidité profonde,
+éliminant les biais liés aux suspensions de cotation ou aux valeurs
+manquantes. D'autre part, ils couvrent une grande diversité de secteurs
+économiques (technologies de l'information, services financiers, santé,
+industrie, énergie, consommation), offrant une hétérogénéité
+structurelle riche pour l'estimation des effets individuels. L'étude
+s'étend sur 15 années complètes, soit T = 180 observations mensuelles
+par entreprise (et 179 observations effectives après le calcul des
+variables retardées d'une période). Cette fenêtre temporelle englobe
+plusieurs régimes financiers contrastés : la reprise post-crise
+financière de 2008, la crise des dettes souveraines européennes
+(2011–2012), le choc pétrolier de 2014–2015, le krach sanitaire de la
+COVID-19 en mars 2020, ainsi que le cycle de forte inflation et de
+resserrement monétaire de 2022–2024. Le croisement des dimensions
+transversale et temporelle génère un total de 5 400 observations
+entreprise-mois (N x T = 30 x 180), garantissant une puissance
+statistique élevée pour les estimations.
+
+**B. Justification et choix des variables**
+
+Le choix des variables retenues dans cette étude s'appuie sur les
+travaux théoriques et empiriques de la microstructure des marchés
+financiers et de l'évaluation des actifs.
+
+1\. Variable dépendante ( $Y_{it}$ ) : La volatilité des actifs
+financiers
+
+Volatilité réalisée annualisée. Conformément aux
+travaux fondateurs d'Andersen, Bollerslev, Diebold et Labys (2001, 2003)
+sur la mesure non paramétrique de la volatilité, nous retenons la
+volatilité réalisée mensuelle (écart-type des rendements journaliers de chaque
+mois, annualisé). Contrairement aux modèles paramétriques de type GARCH qui
+dépendent d'une spécification particulière, la volatilité réalisée offre
+un estimateur ex-post directement observable et robuste de l'incertitude
+financière.
+
+2\. Variables explicatives micro-financières
+
+Ces variables capturent la dynamique interne et la microstructure des
+échanges de chaque action cotée :
+
+- Le rendement passé et l'indicateur de rendement négatif :
+
+  Black (1976) et Christie (1982) ont mis en évidence « l'effet de
+  levier », selon lequel une baisse des cours boursiers réduit la valeur
+  des fonds propres d'une entreprise par rapport à sa dette, augmentant
+  ainsi son levier financier et sa volatilité future. Glosten,
+  Jagannathan et Runkle (1993) ainsi que Nelson (1991) ont confirmé
+  cette asymétrie : les chocs négatifs engendrent une volatilité
+  nettement supérieure aux chocs positifs de même ampleur.
+
+- L'illiquidité de marché :
+
+  Nous utilisons le ratio d'illiquidité d'Amihud (2002), défini comme la
+  moyenne mensuelle du rapport entre le rendement absolu journalier et
+  le volume d'échanges en dollars. Cet indicateur mesure l'impact d'un
+  dollar échangé sur le prix : plus le ratio est élevé, moins l'action
+  est liquide. Selon les modèles de microstructure de Kyle (1985) et les
+  travaux d'Amihud (2002), une faible liquidité amplifie la sensibilité
+  des prix aux flux d'ordres et alimente la volatilité. Comme ce ratio
+  contient les rendements absolus du mois, il est en partie lié par
+  construction à la volatilité du même mois. Sa valeur du mois précédent
+  est donc utilisée dans une analyse de robustesse.
+
+3\. Variables explicatives macro-financières
+
+Ces variables reflètent l'environnement financier global et l'aversion
+au risque des investisseurs :
+
+- L'indice de volatilité implicite du marché (VIX) :
+
+  Calculé par le Chicago Board Options Exchange (CBOE) à partir des prix
+  des options sur le S&P 500, l'indice VIX est qualifié d'« indice de la
+  peur » par Whaley (2000, 2009). Selon Bekaert et Hoerova (2014), le
+  VIX décompose à la fois l'incertitude anticipée sur les marchés et le
+  degré d'aversion au risque des investisseurs internationaux. Une
+  hausse du VIX se traduit par un regain d'incertitude systémique qui se
+  propage à l'ensemble des grandes capitalisations.
+
+- Le taux d'intérêt sans risque à 10 ans :
+
+  Selon Schwert (1989) et Campbell (1987), les fluctuations des taux
+  d'intérêt à long terme modifient le taux d'actualisation des flux de
+  trésorerie futurs des entreprises ainsi que leur coût de financement.
+  De plus, les travaux de Bernanke et Kuttner (2005) montrent que les
+  variations des rendements obligataires souverains reflètent les
+  anticipations d'inflation et de politique monétaire, influençant
+  directement la valorisation et la nervosité des marchés d'actions.
+
+- Le rendement global du marché :
+
+  Conformément au modèle de marché de Sharpe (1964) et aux travaux de
+  Campbell, Lettau, Malkiel et Xu (2001) sur la décomposition de la
+  volatilité totale en risque systématique et risque idiosyncratique,
+  l'inclusion du rendement de l'indice de référence permet de contrôler
+  l'orientation générale du cycle boursier.
+
+```{r echo=FALSE}
+
+# library(quantmod)
+# library(dplyr)
+# library(zoo)
+# library(plm)
+# 
+# options(timeout = 300)
+# options(getSymbols.warning4.0 = FALSE)
+# 
+# # 1. Liste des 30 actions du Dow Jones
+# djia_tickers <- c(
+#   "MMM", "GOOGL", "AXP", "AMGN", "AMZN", "AAPL", "BA", "CAT",
+#   "CVX", "CSCO", "KO", "DIS", "GS", "HD", "HON", "IBM",
+#   "JNJ", "JPM", "MCD", "MRK", "MSFT", "NKE", "NVDA", "PG",
+#   "CRM", "SHW", "TRV", "UNH", "V", "WMT"
+# )
+# 
+# start_date <- "2010-01-01"
+# end_date   <- "2024-12-31"
+# 
+# # 2. Téléchargement sécurisé action par action avec pause
+# liste_actions <- list()
+# 
+# for (tk in djia_tickers) {
+#   message("Téléchargement de : ", tk, "...")
+#   res <- tryCatch({
+#     df_xts <- getSymbols(tk, src = "yahoo", from = start_date, to = end_date,
+#auto.assign = FALSE)
+#     data.frame(
+#       symbol   = tk,
+#       date     = as.Date(index(df_xts)),
+#       close    = as.numeric(Cl(df_xts)),
+#       adjusted = as.numeric(Ad(df_xts)),
+#       volume   = as.numeric(Vo(df_xts))
+#     )
+#   }, error = function(e) {
+#     message(" -> Échec pour ", tk, " : ", e$message)
+#     return(NULL)
+#   })
+#   
+#   if (!is.null(res)) liste_actions[[tk]] <- res
+#   Sys.sleep(1.5) # Pause indispensable pour ne pas être bloqué par Yahoo
+# }
+# 
+# prices_daily <- bind_rows(liste_actions)
+# 
+# # 3. Téléchargement et fusion sécurisée par date (^DJI, ^VIX et FRED)
+# dji_xts <- getSymbols("^DJI", src = "yahoo", from = start_date, 
+#to = end_date, auto.assign = FALSE)
+# vix_xts <- getSymbols("^VIX", src = "yahoo", from = start_date, 
+#to = end_date, auto.assign = FALSE)
+# dgs_xts <- getSymbols("DGS10", src = "FRED", from = start_date, 
+#to = end_date, auto.assign = FALSE)
+# 
+# df_dji <- data.frame(date = as.Date(index(dji_xts)), 
+#dji = as.numeric(Cl(dji_xts)))
+# df_vix <- data.frame(date = as.Date(index(vix_xts)), 
+#vix = as.numeric(Cl(vix_xts)))
+# 
+# mkt_daily <- df_dji %>%
+#   left_join(df_vix, by = "date") %>%
+#   arrange(date) %>%
+#   mutate(ret_mkt = dji / lag(dji) - 1)
+# 
+# macro_daily <- data.frame(
+#   date     = as.Date(index(dgs_xts)),
+#   rate_10y = as.numeric(dgs_xts[, 1])
+# )
+# 
+# # 3bis. Nettoyage et fusion du marché (^DJI, ^VIX et FRED)
+# df_dji <- data.frame(date = as.Date(index(dji_xts)), 
+#dji = as.numeric(Cl(dji_xts))) %>%
+#   filter(!is.na(dji))
+# 
+# df_vix <- data.frame(date = as.Date(index(vix_xts)), 
+#vix = as.numeric(Cl(vix_xts))) %>%
+#   filter(!is.na(vix))
+# 
+# mkt_daily <- df_dji %>%
+#   left_join(df_vix, by = "date") %>%
+#   arrange(date) %>%
+#   mutate(ret_mkt = dji / dplyr::lag(dji) - 1)
+# 
+# macro_daily <- data.frame(
+#   date     = as.Date(index(dgs_xts)),
+#   rate_10y = as.numeric(dgs_xts[, 1])
+# ) %>%
+#   filter(!is.na(rate_10y))
+# 
+# # 4. Calcul des variables mensuelles par action (avec dplyr::lag explicite)
+# panel_monthly <- prices_daily %>%
+#   arrange(symbol, date) %>%
+#   group_by(symbol) %>%
+#   mutate(
+#     ret        = adjusted / dplyr::lag(adjusted) - 1,
+#     dollar_vol = close * volume,
+#     amihud_d   = ifelse(dollar_vol > 0, abs(ret) / dollar_vol * 1e6, NA_real_)
+#   ) %>%
+#   filter(!is.na(ret)) %>%
+#   mutate(ym = as.yearmon(date)) %>%
+#   group_by(symbol, ym) %>%
+#   summarise(
+#     n_obs       = n(),
+#     ret_m       = prod(1 + ret) - 1,
+#     vol_ann     = sd(ret, na.rm = TRUE) * sqrt(252),
+#     rvol_ann    = sqrt(sum(ret^2, na.rm = TRUE)) * sqrt(12),
+#     downside_sd = sd(ret[ret < 0], na.rm = TRUE) * sqrt(252),
+#     var_5pct    = as.numeric(quantile(ret, probs = 0.05, na.rm = TRUE)),
+#     es_5pct     = mean(ret[ret <= quantile(ret, 0.05, na.rm = TRUE)], 
+#na.rm = TRUE),
+#     amihud_m    = mean(amihud_d, na.rm = TRUE),
+#     .groups     = "drop"
+#   ) %>%
+#   filter(n_obs >= 15)
+# 
+# # 5. Agrégation mensuelle du marché et assemblage final
+# mkt_monthly <- mkt_daily %>%
+#   left_join(macro_daily, by = "date") %>%
+#   mutate(ym = as.yearmon(date)) %>%
+#   group_by(ym) %>%
+#   summarise(
+#     ret_mkt_m = prod(1 + ret_mkt, na.rm = TRUE) - 1,
+#     vix_m     = mean(vix, na.rm = TRUE),
+#     rate_10y  = dplyr::last(na.omit(rate_10y)),
+#     .groups   = "drop"
+#   )
+# 
+# panel_data <- panel_monthly %>%
+#   left_join(mkt_monthly, by = "ym") %>%
+#   arrange(symbol, ym) %>%
+#   group_by(symbol) %>%
+#   mutate(
+#     lag_ret     = dplyr::lag(ret_m, 1),
+#     lag_vol     = dplyr::lag(vol_ann, 1),
+#     lag_amihud  = dplyr::lag(amihud_m, 1),
+#     neg_lag_ret = ifelse(!is.na(lag_ret) & lag_ret < 0, 1, 0),
+#     firm        = as.factor(symbol)
+#   ) %>%
+#   ungroup()
+# 
+# # 6. Sauvegarde et vérification finale
+# saveRDS(panel_data, "panel_djia_2010_2024.rds")
+# write.csv(panel_data, "panel_djia_2010_2024.csv", row.names = FALSE)
+# 
+# pdata <- pdata.frame(panel_data, index = c("firm", "ym"))
+# cat("Nombre d'actions récupérées :", length(unique(panel_data$firm)), "\n")
+# cat("Dimensions totales          :", dim(panel_data), "\n")
+# cat("Panel équilibré             :", is.pbalanced(pdata), "\n")
+# 
+
+```
+
+# Analyse exploratoire des données
+
+```{r exploration, fig.cap="Volatilité réalisée moyenne des 30 actions et VIX"}
+panel_data <- readRDS("panel_djia_2010_2024.rds")
+panel_clean <- panel_data %>%
+  filter(!is.na(lag_vol)) %>%
+  mutate(log_amihud = log(amihud_m), log_lag_amihud = log(lag_amihud),
+         vol_pct = vol_ann * 100, lag_vol_pct = lag_vol * 100)
+pdata <- pdata.frame(panel_clean, index = c("firm", "ym"))
+lib <- c(vol_pct = "Volatilité annualisée (%)", ret_m = "Rendement mensuel (%)",
+         log_amihud = "Log(illiquidité d'Amihud)", vix_m = "VIX (points)",
+         rate_10y = "Taux à 10 ans (%)", ret_mkt_m = "Rendement du marché (%)")
+stat <- lapply(names(lib), function(v) {
+  x <- panel_clean[[v]] * ifelse(v %in% c("ret_m", "ret_mkt_m"), 100, 1)
+  data.frame(Variable = lib[[v]], Moyenne = nb(mean(x), 2), Médiane = nb(median(x), 2),
+             `Écart-type` = nb(sd(x), 2), Minimum = nb(min(x), 2), Maximum = nb(max(x), 2), check.names = FALSE)
+})
+tableau(bind_rows(stat), "Statistiques descriptives (5 370 observations entreprise-mois)", align = "lrrrrr")
+
+panel_clean %>% mutate(date_plot = as.Date(ym)) %>% group_by(date_plot) %>%
+  summarise(vol = mean(vol_pct), vix = mean(vix_m)) %>%
+  ggplot(aes(date_plot)) +
+  geom_line(aes(y = vol, colour = "Volatilité réalisée moyenne (%)"), linewidth = .7) +
+  geom_line(aes(y = vix, colour = "VIX (points)"), linewidth = .7, linetype = "dashed") +
+  labs(x = "Année", y = "Niveau", colour = NULL) + theme_minimal() + theme(legend.position = "bottom")
+```
+
+- Aucune valeur ne manque dans les séries. Le calcul des variables retardées retire le premier mois (janvier 2010), et l'échantillon final forme un panel cylindré de 5 370 observations (30 entreprises sur 179 mois).
+
+- Sur la période 2010–2024, la volatilité réalisée annualisée moyenne
+  des actions du Dow Jones s'établit à 23,1 % (médiane de
+  20,0 %), avec un écart-type de 13,1 %. L'amplitude entre le minimum
+  (5,05 %) et le maximum (201,2 %, atteint par Boeing lors du choc de
+  mars 2020) témoigne de la présence de régimes de forte turbulence. La
+  Value-at-Risk historique à 5 % indique qu'en moyenne, les
+  5 % pires séances boursières d'un mois entraînent une perte
+  journalière supérieure ou égale à 1,94 % (pouvant atteindre -18,1 % au
+  pire de la crise sanitaire).
+
+- L'indice de volatilité implicite affiche une moyenne de 18,3
+  points (médiane de 16,9), évoluant entre un plancher de calme boursier
+  (10,1) et un pic de panique (57,7 en mars 2020). Le taux souverain
+  américain à 10 ans oscille entre 0,55 % (pendant la
+  politique monétaire ultra-accommodante de 2020) et 4,88 % (lors du
+  cycle de resserrement monétaire de 2023–2024), pour une moyenne de
+  2,48 %.
+
+- Décomposition de la variance. L'analyse de la variance de la
+  volatilité montre que 17,6 % de la variance totale provient des
+  différences structurelles entre entreprises (*variance Between*),
+  tandis que 50,0 % provient des variations temporelles communes à
+  l'ensemble des titres, le solde étant propre à chaque entreprise et à
+  chaque mois. Cette double source de variation justifie
+  pleinement le recours aux modèles de panel à effets fixes.
+
+- Dynamique temporelle et chocs communs. L'évolution conjointe de la
+  volatilité réalisée moyenne du Dow Jones et de l'indice VIX met en
+  évidence un parallélisme étroit entre le risque individuel des actions
+  et l'aversion au risque globale du marché. On distingue clairement les
+  épisodes de stress financier majeur : la crise des dettes souveraines
+  européennes (2011), les tensions de 2015–2016 et fin 2018, l'explosion
+  historique de mars 2020 (où la volatilité moyenne dépasse 100 %
+  annualisée) et le regain de volatilité lié au choc inflationniste de
+  2022
+
+```{r illustrations, fig.cap=c("Volatilité annualisée de neuf entreprises", "Illiquidité et volatilité du même mois, avec une droite par entreprise", "Matrice de corrélation des variables")}
+panel_clean %>%
+  filter(symbol %in% c("AAPL", "NVDA", "MSFT", "JPM", "GS", "BA", "CVX", "KO", "JNJ")) %>%
+  ggplot(aes(as.Date(ym), vol_pct)) + geom_line(linewidth = .4) +
+  facet_wrap(~symbol, ncol = 3, scales = "free_y") +
+  labs(x = "Année", y = "Volatilité annualisée (%)") + theme_minimal()
+ggplot(panel_clean, aes(log_amihud, vol_pct, group = symbol, colour = symbol)) +
+  geom_point(alpha = .12, size = .6, show.legend = FALSE) +
+  geom_smooth(method = "lm", se = FALSE, linewidth = .5, show.legend = FALSE) +
+  labs(x = "Log(illiquidité d'Amihud)", y = "Volatilité annualisée (%)") + theme_minimal()
+panel_clean %>%
+  transmute(Volatilité = vol_pct, `Volatilité (t-1)` = lag_vol_pct, `Rendement (t-1)` = lag_ret,
+            `Rend. négatif (t-1)` = neg_lag_ret, `Log(Amihud)` = log_amihud, VIX = vix_m,
+            `Taux 10 ans` = rate_10y, `Rend. marché` = ret_mkt_m) %>%
+  cor() %>%
+  corrplot(method = "color", type = "upper", addCoef.col = "black", tl.col = "black", tl.srt = 45,
+           number.cex = .7, tl.cex = .8, col = colorRampPalette(c("#B2182B", "white", "#2166AC"))(200))
+```
+
+- L'observation conjointe des séries temporelles de neuf valeurs
+  représentatives du Dow Jones montre que toutes les entreprises
+  subissent simultanément les épisodes de stress financier mondial, avec
+  un pic spectaculaire en mars 2020 lors du déclenchement de la crise
+  sanitaire de la COVID-19, ainsi que des poussées notables en 2011 et
+  2022
+
+- Le graphique traduisant la relation entre illiquidité et volatilité
+  par entreprise montre que la grande majorité des droites individuelles
+  présentent une pente ascendante. Plus le logarithme de l'illiquidité
+  d'Amihud augmente (traduisant un marché moins profond), plus la
+  volatilité annualisée s'accroît, ce qui va dans le sens de l'hypothèse 2.
+  Les deux variables sont toutefois mesurées le même mois.
+
+- La volatilité réalisée est positivement corrélée avec sa propre valeur
+  du mois précédent, confirmant la forte
+  persistance temporelle. Elle présente également une corrélation
+  positive élevée avec l'indice VIX. Les variables explicatives
+  présentent entre elles des corrélations faibles à modérées, écartant
+  tout risque de multicolinéarité à l'exception notable de la
+  corrélation mécanique entre le rendement passé et son indicatrice de
+  signe négatif.
+
+```{r heterogeneite, fig.cap=c("Volatilité moyenne par entreprise et intervalles de confiance à 95 \\%", "Volatilité moyenne par année et intervalles de confiance à 95 \\%")}
+plotmeans(vol_pct ~ symbol, data = panel_clean, xlab = "", ylab = "Volatilité annualisée (%)",
+          n.label = FALSE, las = 2, cex.axis = .75, barcol = "steelblue", connect = FALSE)
+plotmeans(vol_pct ~ annee, data = mutate(panel_clean, annee = format(as.Date(ym), "%Y")), xlab = "",
+          ylab = "Volatilité annualisée (%)", n.label = FALSE, las = 2, barcol = "darkred")
+```
+
+La représentation des moyennes et intervalles de confiance à 95 % par
+entreprise montre que l'échantillon n'est pas homogène. Les moyennes
+varient du simple au triple selon les titres. Nvidia (`NVDA`)
+domine largement l'indice avec une volatilité moyenne supérieure à 41 %,
+suivie par Salesforce (`CRM`, \~33 %), Amazon (`AMZN`, \~30,5 %) et
+Boeing (`BA`, \~29,5 %). À l'opposé, Johnson & Johnson (`JNJ`),
+Coca-Cola (`KO`), Procter & Gamble (`PG`) et McDonald's (`MCD`)
+affichent des volatilités moyennes très basses, comprises entre 15 % et
+16 %, avec des intervalles de confiance étroits qui ne chevauchent pas
+ceux des valeurs cycliques. Cette hétérogénéité justifie la prise en compte d'effets
+individuels.
+
+L'évolution de la volatilité moyenne annuelle de l'ensemble du panel
+entre 2010 et 2024 met en lumière les grands cycles macro-financiers :
+Après les tensions de 2011 (crise de la zone euro, volatilité moyenne
+autour de 27 %), les marchés connaissent une longue phase d'accalmie
+culminant en 2017 (volatilité plancher proche de 15 %). On observe
+ensuite un net changement de régime avec un premier rebond en 2018 (\~24
+%), un pic historique en 2020 (volatilité moyenne annuelle dépassant 38
+% avec un large intervalle de confiance dû à la dispersion des chocs
+sectoriels), puis un second pic marqué en 2022 (\~31 %) correspondant au
+choc inflationniste et au cycle de hausse des taux de la Réserve
+fédérale.
+
+```{r relations, fig.cap=c("Rendement du mois précédent et volatilité", "Persistance de la volatilité", "VIX et volatilité selon le régime de marché", "Distribution de la volatilité par grand secteur")}
+panel_clean %>% filter(abs(lag_ret) < .35) %>%
+  ggplot(aes(lag_ret * 100, vol_pct)) + geom_point(alpha = .12, colour = "grey40", size = .8) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_smooth(method = "loess", colour = "#B2182B", fill = "#F4A582") +
+  labs(x = "Rendement du mois précédent (%)", y = "Volatilité annualisée (%)") + theme_minimal()
+ggplot(panel_clean, aes(lag_vol_pct, vol_pct)) + geom_point(alpha = .15, colour = "#2166AC", size = .8) +
+  geom_abline(slope = 1, linetype = "dashed", colour = "grey50") + geom_smooth(method = "lm", colour = "#053061") +
+  coord_cartesian(xlim = c(0, 120), ylim = c(0, 120)) +
+  labs(x = "Volatilité du mois précédent (%)", y = "Volatilité du mois courant (%)") + theme_minimal()
+panel_clean %>% mutate(Régime = ifelse(vix_m >= 20, "VIX de 20 et plus", "VIX inférieur à 20")) %>%
+  ggplot(aes(vix_m, vol_pct, colour = Régime)) + geom_point(alpha = .12, size = .8) + geom_smooth(method = "lm") +
+  scale_colour_manual(values = c("VIX inférieur à 20" = "#1B7837", "VIX de 20 et plus" = "#D73027")) +
+  labs(x = "VIX (moyenne mensuelle)", y = "Volatilité annualisée (%)", colour = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+panel_clean %>% mutate(Secteur = case_when(
+  symbol %in% c("AAPL", "MSFT", "NVDA", "CSCO", "IBM", "CRM") ~ "Technologie",
+  symbol %in% c("JPM", "GS", "AXP", "V", "TRV") ~ "Finance",
+  symbol %in% c("BA", "CAT", "HON", "MMM", "CVX", "SHW") ~ "Industrie et énergie",
+  TRUE ~ "Santé, consommation et autres")) %>%
+  ggplot(aes(vol_pct, colour = Secteur, fill = Secteur)) + geom_density(alpha = .2) +
+  coord_cartesian(xlim = c(0, 80)) + labs(x = "Volatilité annualisée (%)", y = "Densité", colour = NULL, fill = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+```
+
+**Rendements passés et volatilité.** Le point le
+plus bas de la courbe se situe légèrement à droite de zéro (autour de +2
+% à +5 % de rendement mensuel), où la volatilité moyenne reste contenue
+autour de 20 %. Dès que le rendement du mois précédent devient négatif
+(partie gauche du graphique), la courbe remonte fortement : une baisse
+mensuelle de 20 % porte la volatilité moyenne autour de 45 %, et une
+chute de 30 % la propulse au-delà de 70 %. À l'inverse, une hausse de
+même ampleur n'engendre qu'une hausse modérée de la volatilité. Cette
+asymétrie est compatible avec l'Hypothèse 1 et motive l'intégration d'un terme
+d'interaction ou d'une indicatrice de rendement négatif.
+
+**Persistance de la volatilité.** La droite de régression
+présente une pente nettement positive (proche de 0,50) tout en restant
+strictement inférieure à la bissectrice. D'un point de vue économique,
+cela signifie qu'un choc de volatilité ne disparaît pas immédiatement
+mais persiste sur plusieurs mois avant de revenir progressivement vers
+sa moyenne de long terme. D'un point de vue économétrique, cette pente
+indique qu'un modèle statique seul
+omet une dynamique essentielle.
+
+**Sensibilité aux tensions de marché.** En
+régime calme (partie verte à gauche), les observations sont très
+concentrées et la pente est faible : les variations modérées du VIX ont
+un impact limité sur le risque individuel des actions. Dès que l'indice
+VIX franchit le seuil critique de 20 points (partie rouge à droite), la
+dispersion verticale s'élargit et la pente devient beaucoup plus raide.
+Lors des épisodes de panique (VIX supérieur à 40–50 points), la
+sensibilité des actions du Dow Jones aux chocs systémiques s'intensifie
+fortement, ce qui va dans le sens de l'hypothèse 3.
+
+**Distribution par grand secteur.** Toutes les
+distributions sont étalées vers la droite (*right-skewed*), confirmant
+que la volatilité est bornée vers le bas (autour de 5 %–10 %) mais
+exposée à des épisodes extrêmes vers le haut. Le groupe Santé,
+consommation et autres affiche le pic de densité le plus élevé et le plus étroit
+autour de 15 %, traduisant une grande régularité. À l'opposé, le secteur
+Technologie présente une courbe beaucoup plus aplatie, décalée vers la
+droite (mode autour de 20 %) et dotée d'une queue de distribution
+épaisse s'étendant au-delà de 60 %–80 %. Les secteurs Finance et
+Industrie et énergie occupent une position intermédiaire, avec des queues
+droites sensibles aux cycles macroéconomiques.
+
+# Modélisations
+
+Dans ces trois modèles statiques de base, $i \in \{1, \dots, 30\}$
+désigne l'entreprise du Dow Jones et $t \in \{1, \dots, 179\}$
+représente le mois. Pour garantir une interprétation fluide des
+élasticités et éviter les problèmes d'échelle, l'illiquidité d'Amihud
+est exprimée en logarithme.
+
+```{r}
+formule_statique <- vol_pct ~ lag_ret + neg_lag_ret + log_amihud + vix_m + rate_10y + ret_mkt_m
+formule_micro <- vol_pct ~ lag_ret + neg_lag_ret + log_amihud
+```
+
+## Pooled OLS
+
+Le modèle Pooled OLS est estimé dans un premier temps afin d’établir une
+relation globale entre les variables explicatives et la volatilité des
+actions, sans tenir compte des spécificités individuelles propres à
+chaque entreprise.
+
+$$
+\begin{equation}\text{Vol}_{it} = \beta_0 + \beta_1 \text{Ret}_{i,t-1} + \beta_2 \text{Neg}_{i,t-1} + \beta_3 \ln(\text{Amihud}_{it}) + \beta_4 \text{VIX}_t + \beta_5 \text{Rate10Y}_t + \beta_6 \text{RetMkt}_t + \varepsilon_{it} \end{equation}
+$$
+
+```{r}
+mod_pooled <- plm(formule_statique, data = pdata, model = "pooling")
+tab_modele(mod_pooled, "Modèle Pooled OLS")
+```
+
+L’estimation du modèle Pooled OLS révèle que le modèle est globalement
+significatif, comme l’indique la statistique de Fisher (F = 558,743 ;
+p-value < 2,22 $\times 10^{-16}$). Son pouvoir explicatif est de 38,47 %, ce qui
+signifie que les variables explicatives retenues permettent d’expliquer
+environ 38,47 % de la variation de la volatilité des actions. En ce qui
+concerne les coefficients individuels, le VIX présente un effet positif
+et hautement significatif sur la volatilité des actions ($\beta$ = 1,223 ;
+p-value < 0,001). Le taux américain à 10 ans exerce également un effet
+positif et significatif ($\beta$ = 0,413 ; p-value = 0,0075), tandis que le
+rendement du marché présente un effet négatif et significatif ($\beta$ =
+-20,734 ; p-value < 0,001). En revanche, le rendement passé et
+l’illiquidité ne présentent pas d’effets statistiquement significatifs
+au seuil de 5 %. L'indicateur de rendement négatif est seulement significative
+au seuil de 10 %.
+
+Toutefois, cette première estimation ne prend pas en compte les
+caractéristiques individuelles inobservables propres aux entreprises,
+susceptibles d'influencer leur niveau de volatilité. Il convient donc
+d’estimer un modèle à effets fixes individuels (Within), afin de
+contrôler cette hétérogénéité individuelle.
+
+## Modèle à effets fixes individuels (FE)
+
+$$
+\begin{equation} \text{Vol}_{it} = \mu_i + \beta_1 \text{Ret}_{i,t-1} + \beta_2 \text{Neg}_{i,t-1} + \beta_3 \ln(\text{Amihud}_{it}) + \beta_4 \text{VIX}_t + \beta_5 \text{Rate10Y}_t + \beta_6 \text{RetMkt}_t + \varepsilon_{it} \end{equation}
+$$
+
+```{r}
+mod_fe <- plm(formule_statique, data = pdata, model = "within", effect = "individual")
+tab_modele(mod_fe, "Modèle à effets fixes individuels")
+```
+
+L’estimation du modèle Within montre que le modèle est globalement
+significatif, avec une statistique de Fisher de 790,78 et une p-value
+inférieure à 2,22 $\times 10^{-16}$. Son pouvoir explicatif atteint 47,08 %, ce
+qui signifie que les variables explicatives permettent d’expliquer
+environ 47,08 % de la variation de la volatilité des actions, après
+prise en compte des effets individuels propres aux entreprises.
+S’agissant des coefficients, le rendement passé exerce un
+effet négatif et hautement significatif sur la volatilité ($\beta$ = -14,493 ;
+p-value < 0,001). L’illiquidité présente, quant à elle, un
+effet positif et significatif ($\beta$ = 0,569 ; p-value = 0,010). Les
+variables macroéconomiques affichent également des effets
+statistiquement significatifs : le VIX ($\beta$ = 1,209), le taux américain à
+10 ans ($\beta$ = 0,435) ont des effets positifs, tandis que le rendement du
+marché ($\beta$ = -21,601) exerce un effet négatif. En revanche, le
+coefficient de l'indicateur de rendement négatif n’est pas statistiquement significatif
+(p-value = 0,206).
+
+Par ailleurs, les effets fixes individuels estimés mettent en évidence
+des différences de niveau de volatilité entre les entreprises. Certaines
+entreprises, comme NVDA (25,51), CRM (16,73) et AMZN (15,00), présentent
+des effets individuels positifs relativement élevés, tandis que JNJ
+(-1,03), KO (-1,05) et PG (-0,81) affichent des effets négatifs. Ces
+écarts traduisent l’existence de caractéristiques individuelles
+inobservables qui différencient les entreprises de l’échantillon.
+
+Bien que le modèle Within permette de contrôler l’hétérogénéité
+individuelle inobservable, il ne permet pas d’estimer directement les
+effets des variables explicatives qui ne varient pas dans le temps. Pour
+compléter cette analyse, le modèle à effets aléatoires (RE) est alors
+estimé, en considérant les spécificités individuelles comme des
+composantes aléatoires.
+
+## Modèle à effets aléatoires individuels (RE)
+
+$$
+\begin{equation} \text{Vol}_{it} = \beta_0 + \beta_1 \text{Ret}_{i,t-1} + \beta_2 \text{Neg}_{i,t-1} + \beta_3 \ln(\text{Amihud}_{it}) + \beta_4 \text{VIX}_t + \beta_5 \text{Rate10Y}_t + \beta_6 \text{RetMkt}_t + (u_i + \varepsilon_{it}) \end{equation}
+$$avec les hypothèses:
+
+$\begin{aligned}\mu_i &\sim \text{iid}\left(0, \sigma_\mu^2\right) \quad \text{(effet individuel aléatoire)} \\\varepsilon_{it} &\sim \text{iid}\left(0, \sigma_\varepsilon^2\right) \quad \text{(terme d'erreur idiosyncratique)} \\E(\mu_i \varepsilon_{it}) &= 0 \\E(\mu_i \, X_{it}) &= 0 \quad \text{(hypothèse clé : effets individuels non corrélés aux régresseurs)} \\E(\varepsilon_{it} \varepsilon_{is}) &= 0 \quad \text{pour } t \neq s \quad \text{(pas d'autocorrélation)}\end{aligned}$
+
+```{r}
+mod_re <- plm(formule_statique, data = pdata, model = "random", effect = "individual")
+tab_modele(mod_re, "Modèle à effets aléatoires individuels")
+```
+
+L’estimation du modèle à effets aléatoires (RE), réalisée selon la
+méthode de transformation de Swamy-Arora, montre que le modèle est
+globalement significatif. En effet, la statistique du Chi-deux est de 4
+656,8, avec une p-value inférieure à 2,22 $\times 10^{-16}$. Son pouvoir
+explicatif est de 46,48 %, ce qui signifie que les variables
+explicatives retenues permettent d’expliquer environ 46,48 % de la
+variation de la volatilité des actions. L’examen des coefficients révèle
+que le rendement passé exerce un effet négatif et hautement
+significatif sur la volatilité ($\beta$ = -13,826 ; p-value < 0,001).
+L’illiquidité présente un effet positif et significatif
+($\beta$ = 0,521 ; p-value = 0,014). De même, le VIX ($\beta$ = 1,210 ; p-value <
+0,001) et le taux américain à 10 ans ($\beta$ = 0,432 ; p-value = 0,001)
+exercent des effets positifs et significatifs. En revanche, le rendement
+du marché présente un effet négatif et hautement
+significatif ($\beta$ = -21,570 ; p-value < 0,001). Enfin, le coefficient de
+l'indicateur de rendement négatif n’est pas statistiquement significatif (p-value = 0,290).
+La décomposition de la variance des erreurs indique que 91,5 % de la
+variance résiduelle est attribuable aux fluctuations idiosyncratiques,
+tandis que 8,5 % provient des différences individuelles entre les
+entreprises. Cette répartition met en évidence l’existence d’une
+hétérogénéité individuelle, même si la composante idiosyncratique
+demeure largement dominante.
+
+Les trois modèles ayant été estimés, il convient désormais de procéder
+aux tests de spécification afin de déterminer lequel est le plus
+approprié pour analyser les déterminants de la volatilité des actions.
+Ces tests permettront notamment de vérifier la pertinence de la prise en
+compte des effets individuels et de départager les modèles à effets
+fixes et à effets aléatoires.
+
+**Test de spécification**
+
+**A. Test de Fisher : Comparaison des modèles pooled OLS et effet fixe**
+
+$$
+\begin{cases} 
+H_0 : \text{Pas d'effets individuels} \\ 
+H_1 : \text{Présence d'effets fixes} 
+\end{cases}
+$$
+
+```{r results="asis"}
+res_test(pFtest(mod_fe, mod_pooled), "F")
+```
+
+**B. Test du multiplicateur de Lagrange de Breusch-Pagan : Comparaison
+des modèles pooled OLS et effet aléatoire**
+
+$$
+\begin{cases}H_0 :  \text{pas d'effet aléatoire} \\H_1 : \text{présence d'effet aléatoire}\end{cases}
+$$
+
+```{r results="asis"}
+res_test(plmtest(mod_pooled, type = "bp"), "$\\chi^2$")
+```
+
+Le test de Fisher et le test du multiplicateur de Lagrange de
+Breusch-Pagan rejettent fortement l'hypothèse nulle d'homogénéité des
+entreprises. Il existe une hétérogénéité individuelle très significative
+entre les 30 valeurs du Dow Jones.
+
+**C. Test d'Hausman : Comparaison des modèles à effets fixes et
+aléatoires**
+
+$$
+\begin{cases}H_0 :  \text{RE convergent et efficace} \\H_1 : \text{FE seul convergent}\end{cases}
+$$
+
+```{r results="asis"}
+res_test(phtest(mod_fe, mod_re), "$\\chi^2$")
+```
+
+On ne rejette pas l'hypothèse nulle d'absence de corrélation entre les
+effets individuels et les variables explicatives. Par conséquent, le
+modèle à Effets Aléatoires (RE) est statistiquement convergent et plus
+efficace que le modèle à Effets Fixes (bien que les deux modèles donnent
+des coefficients quasi identiques, confirmant la robustesse des
+estimations).
+
+**D. Test de Pesaran CD : mise en évidence de la dépendance
+transversale**
+
+$$
+\begin{cases}H_0 :  \text{aucune dépendance transversale entre des entreprises} \\H_1 : \text{présence de dépendance transversale}\end{cases}
+$$
+
+```{r results="asis"}
+res_test(pcdtest(mod_re, test = "cd"), "z")
+```
+
+Bien que le test de Hausman ait conduit à privilégier le modèle à effets
+aléatoires, le test de Pesaran CD révèle une dépendance transversale
+significative entre les entreprises du panel (Z = 78,825 ; p-value \<
+2,2 $\times 10^{-16}$). Cela signifie que les fluctuations de volatilité des
+entreprises ne sont pas totalement indépendantes les unes des autres.
+Elles peuvent être influencées par des facteurs communs, tels que les
+crises financières, les variations des conditions économiques, les
+décisions de politique monétaire ou les chocs affectant l'ensemble du
+marché. Par conséquent, l'hypothèse d'indépendance transversale des
+erreurs n'est pas vérifiée, ce qui invite à la prudence dans
+l'interprétation des tests de significativité et nécessite d'examiner la
+robustesse de l'inférence statistique.
+
+Si le test de Pesaran CD confirme l’existence d’une forte corrélation
+contemporaine entre les titres, une évaluation complète de la validité
+statistique du modèle à effets aléatoires exige d’examiner également les
+autres propriétés des résidus (homoscédasticité, absence
+d’autocorrélation sérielle et normalité) ainsi que la colinéarité des
+régresseurs avant d’appliquer toute correction économétrique.
+
+**Quelques tests de diagnostic du modèle à effet aléatoire**
+
+**A. Multicolinéarité**
+
+```{r}
+vf <- vif(lm(formule_statique, data = panel_clean))
+tableau(data.frame(Variable = noms[names(vf)], VIF = nb(vf, 2)), "Facteurs d'inflation de la variance", align = "lr")
+```
+
+Même l'inclusion simultanée du rendement passé continu et de
+son indicatrice de choc négatif n'engendre qu'une
+colinéarité très modérée. Les estimations des paramètres sont donc
+stables et ne souffrent d'aucune distorsion liée à la redondance
+d'information.
+
+**B. Hétéroscédasticité de groupe**
+
+```{r results="asis"}
+res_test(bptest(formule_statique, data = panel_clean, studentize = TRUE), "BP")
+```
+
+L'hypothèse nulle d'homoscédasticité est rejetée. La variance des
+résidus n'est pas constante mais varie selon les entreprises
+(hétérogénéité sectorielle entre valeurs technologiques et défensives)
+et selon les régimes de volatilité du marché.
+
+**C. Autocorrélation sérielle**
+
+```{r results="asis"}
+res_test(pbgtest(mod_re, order = 1), "$\\chi^2$")
+```
+
+Les erreurs idiosyncratiques sont fortement corrélées d'une période à
+l'autre. Cela confirme que le modèle statique omet la mémoire
+intrinsèque de la volatilité (*volatility clustering*) et valide la
+nécessité de passer à une spécification dynamique.
+
+**D. Normalité des résidus**
+
+```{r fig.cap="Diagramme quantile-quantile des résidus du modèle à effets aléatoires"}
+res_re <- as.numeric(residuals(mod_re))
+qqnorm(res_re, main = "", col = "steelblue", xlab = "Quantiles théoriques", ylab = "Quantiles empiriques", cex = .5)
+qqline(res_re, col = "darkred", lwd = 2)
+```
+
+La normalité est nettement rejetée par le test de Jarque-Bera (p < 0,001). Si la partie centrale de la distribution s'aligne bien sur la droite de
+normalité, la queue droite s'en écarte fortement vers le haut à partir
+du quantile +1,5 (atteignant plus de +100 points de résidu). Cette
+asymétrie droite prononcée traduit la présence d'événements extrêmes
+positifs (les explosions soudaines de volatilité lors des krachs de 2020
+et 2022), phénomène classique en finance de marché mais qui n'empêche
+pas l'inférence asymptotique compte tenu de la taille de l'échantillon.
+
+L'ensemble de ces tests de diagnostic établit que les résidus du modèle
+à effets aléatoires souffrent simultanément de dépendance transversale,
+d'hétéroscédasticité de groupe et d'autocorrélation sérielle ; afin de
+restaurer la validité de l'inférence statistique sans altérer
+l'estimation des paramètres, nous appliquons désormais la correction des
+erreurs-types de Driscoll et Kraay (1998).
+
+# Correction des erreurs-types selon Driscoll et Kraay
+
+Pour pallier ce problème, nous appliquons l'estimateur non paramétrique
+de *Driscoll et Kraay (1998)*, qui étend l'approche de Newey-West (1987)
+aux données de panel. Cette méthode consiste à calculer les moyennes
+transversales des conditions d'orthogonalité (les scores) à chaque
+période $t$, avant d'appliquer un lissage temporel de type
+Heteroskedasticity and Autocorrelation Consistent (HAC) :
+
+$$\begin{equation}
+\widehat{V}_{\text{DK}}(\hat{\beta}) = \left( X'X \right)^{-1} \widehat{S}_T \left( X'X \right)^{-1}
+\end{equation}$$ où $\widehat{S}_T$ représente l'estimateur de la
+matrice de variance-covariance à long terme des sommes transversales des
+résidus pondérés, défini par :
+
+$$\begin{equation}
+\widehat{S}_T = \widehat{\Omega}_0 + \sum_{j=1}^{m(T)} w(j, m) \left( \widehat{\Omega}_j + \widehat{\Omega}_j' \right)
+\end{equation}$$ avec :
+
+- $\widehat{\Omega}_j = \sum_{t=j+1}^{T} h_t(\hat{\beta}) h_{t-j}(\hat{\beta})'$,
+  où $h_t(\hat{\beta}) = \sum_{i=1}^{N} x_{it} \hat{\varepsilon}_{it}$
+  désigne la somme transversale des conditions de moment à la date $t$
+  ;
+
+- $w(j, m) = 1 - \frac{j}{m(T)+1}$ est le noyau de Bartlett assurant la
+  semi-définie positivité de la matrice pour une longueur de retard
+  maximale $m(T).$
+
+L'avantage majeur de cet estimateur réside dans sa robustesse
+asymptotique lorsque la dimension temporelle T est grande (T = 179 dans
+notre étude) : il fournit des écarts-types convergents quelles que
+soient la forme de l'hétéroscédasticité, l'autocorrélation temporelle et
+l'intensité de la corrélation contemporaine entre les entreprises.
+
+```{r}
+tab_dk(list("Effets fixes" = mod_fe, "Effets aléatoires" = mod_re),
+       "Modèles statiques avec erreurs-types de Driscoll-Kraay entre parenthèses")
+```
+
+*Seuils : \*\*\* 1 %, \*\* 5 %, \* 10 %.*
+
+L’application de l’estimateur de Driscoll et Kraay (1998) modifie
+substantiellement l’inférence statistique des modèles statiques de base,
+tant en effets fixes qu’en effets aléatoires. Si les coefficients
+estimés demeurent inchangés, leurs écarts-types augmentent
+considérablement (étant multipliés par deux à neuf selon les variables),
+révélant que les tests standards surestimaient la significativité des
+paramètres en présence de chocs communs et d’autocorrélation. Ainsi,
+seul l’indice de peur VIX demeure hautement significatif au seuil de 1 %
+confirmant que l’aversion au risque globale constitue le principal
+moteur contemporain de la volatilité des actions du Dow Jones. Le
+rendement passé conserve son signe négatif conforme à
+l’effet de levier mais n’est plus significatif qu’au seuil marginal de
+10 %, tandis que l’illiquidité d’Amihud, le taux souverain à 10 ans et
+le rendement du marché perdent leur significativité statistique. Ce
+résultat souligne que la forte prégnance des chocs macro-financiers
+communs masque les relations micro-financières spécifiques à chaque
+titre, rendant indispensable l’introduction d’effets fixes temporels
+pour isoler ces dynamiques.
+
+# Modèles avec effets temporels
+
+Les variables macro-financières, identiques pour toutes les entreprises un mois donné, sont retirées car elles sont absorbées par les effets temporels $\lambda_t$.
+
+## Modèle à effets fixes temporels
+
+Ce modèle contrôle uniquement les chocs communs à chaque période t via
+une constante temporelle $\lambda_{t}$, en supposant les entreprises
+homogènes.
+
+$$
+\begin{equation} \text{Vol}_{it} = \lambda_t + \beta_1 \text{Ret}_{i,t-1} + \beta_2 \text{Neg}_{i,t-1} + \beta_3 \ln(\text{Amihud}_{it}) + \varepsilon_{it} \end{equation}
+$$
+
+```{r}
+mod_fe_time <- plm(formule_micro, data = pdata, model = "within", effect = "time")
+tab_modele(mod_fe_time, "Modèle à effets fixes temporels")
+```
+
+L’estimation du modèle à effets fixes temporels seuls montre qu’une fois
+les chocs macro-financiers communs absorbés par les constantes
+temporelles, deux déterminants micro-financiers deviennent
+statistiquement significatifs au seuil de 1 % : l’indicateur de
+rendement passé négatif, qui traduit un surcroît de
+volatilité consécutif à un mois baissier, et le logarithme de
+l’illiquidité d’Amihud positivement associé à la volatilité du même mois. En revanche, le coefficient du
+rendement passé continu ressort non significatif et affecté
+d’un signe positif inattendu, tandis que la part de variance expliquée
+intra-période reste très faible.
+
+Cette limite s’explique par le fait que cette spécification traite les
+30 entreprises comme structurellement homogènes, confondant ainsi les
+différences permanentes entre secteurs (comme l’écart naturel de
+volatilité entre Nvidia et Coca-Cola) avec les dynamiques propres à
+chaque titre. Pour corriger ce biais d’omission et isoler l’effet pur
+des variables micro-financières, il est indispensable d’estimer le
+modèle à doubles effets fixes (*Two-Ways FE*), qui combine simultanément
+l'effet fixe propre à chaque entreprise $\mu_{i}$ et l'effet fixe propre
+à chaque mois $\lambda_{t}$.
+
+## Modèle à doubles effets fixes
+
+$$
+\begin{equation} \text{Vol}_{it} = \mu_i + \lambda_t + \beta_1 \text{Ret}_{i,t-1} + \beta_2 \text{Neg}_{i,t-1} + \beta_3 \ln(\text{Amihud}_{it}) + \varepsilon_{it} \end{equation} 
+$$
+
+```{r}
+mod_fe_twoways <- plm(formule_micro, data = pdata, model = "within", effect = "twoways")
+tab_modele(mod_fe_twoways, "Modèle à doubles effets fixes")
+```
+
+Le modèle à doubles effets fixes isole le lien entre les variables
+micro-financières et la volatilité propre à chaque titre. Le rendement passé retrouve son signe négatif attendu et devient hautement
+significatif au seuil de 1 %, confirmant qu’une sous-performance
+relative d’une action au cours d'un mois accroît sa volatilité au mois suivant,
+tandis que l’effet de seuil supplémentaire n’est plus
+significatif une fois la tendance globale neutralisée. Parallèlement, le
+coefficient du logarithme de l’illiquidité d’Amihud
+atteint 1,54 : les mois où un titre est moins liquide sont aussi ceux où
+il est plus volatil.
+Enfin, bien que le R squared intra-groupe apparaisse faible, cela
+s’explique mécaniquement par le fait que les 30 effets individuels et
+les 179 effets temporels absorbent déjà l’essentiel de la variance
+totale, la statistique globale de Fisher attestant de la très forte
+significativité conjointe des variables retenues.
+
+**Test de significativité des effets temporels**
+
+**A. Test de Fisher pour la présence d'effets temporels : Two-Ways FE et
+Individual FE**
+
+$$
+\begin{cases}H_0 :  \text{pas d'effets fixe temporels} \\H_1 : \text{effets temporels significatifs}\end{cases}
+$$
+
+```{r results="asis"}
+mod_fe_ind_micro <- plm(formule_micro, data = pdata, model = "within", effect = "individual")
+res_test(pFtest(mod_fe_twoways, mod_fe_ind_micro), "F")
+```
+
+Le test de Fisher comparant le modèle à doubles effets fixes (*Two-Ways
+FE*) au modèle à effets fixes individuels seuls affiche une statistique
+élevée et conduit au rejet de H0.
+
+**B. Test du multiplicateur de Lagrange de Breusch-Pagan pour les effets
+temporels**
+
+```{r results="asis"}
+res_test(plmtest(mod_fe_ind_micro, effect = "time", type = "bp"), "$\\chi^2$")
+```
+
+Le test du multiplicateur de Lagrange de Breusch-Pagan confirme *la
+présence d'une hétérogénéité temporelle significative*. Cela prouve
+l'existence de chocs macro-financiers communs à chaque période t (krachs
+boursiers, annonces monétaires) qui affectent simultanément toutes les
+entreprises.
+
+**C. Test de dépendance transversale de Pesaran CD après ajout des
+effets temporels**
+
+```{r results="asis"}
+res_test(pcdtest(mod_fe_twoways, test = "cd"), "z")
+```
+
+L'introduction des effets fixes temporels fait chuter la statistique du
+test de dépendance de Pesaran CD de 78,83 (dans le modèle individuel
+seul) à z = -7,10. Bien qu'une faible dépendance résiduelle demeure due
+aux hétérogénéités sectorielles face aux chocs, les effets temporels
+absorbent l'essentiel de la contagion systémique.
+
+**D. Test d'autocorrélation sérielle des résidus (Breusch-Godfrey /
+Wooldridge)**
+
+```{r results="asis"}
+res_test(pbgtest(mod_fe_twoways, order = 1), "$\\chi^2$")
+```
+
+On rejette massivement l'hypothèse nulle d'absence d'autocorrélation des
+erreurs. Les résidus du modèle statique sont fortement corrélés d'un
+mois sur l'autre parce que la volatilité possède une forte mémoire
+temporelle (*volatility clustering*) que les spécifications statiques ne
+captent pas.
+
+**E. Test d'hétéroscédasticité de Breusch-Pagan / Koenker**
+
+```{r results="asis"}
+res_test(bptest(vol_pct ~ lag_ret + neg_lag_ret + log_amihud + factor(firm) + factor(ym),
+                data = panel_clean, studentize = TRUE), "BP")
+```
+
+Les diagnostics confirmant que les résidus du modèle à doubles effets
+fixes demeurent affectés par une dépendance transversale résiduelle, une
+autocorrélation sérielle et de l’hétéroscédasticité, nous appliquons
+désormais l’estimateur de variance-covariance robuste de Driscoll et
+Kraay (1998) afin de garantir la validité des tests de significativité.
+
+# Correction de Driscoll-Kraay sur les modèles temporels
+
+```{r}
+tab_dk(list("Effets temporels" = mod_fe_time, "Doubles effets fixes" = mod_fe_twoways),
+       "Modèles avec effets temporels et erreurs-types de Driscoll-Kraay entre parenthèses")
+```
+
+L’application de l’estimateur de Driscoll et Kraay (1998) aux
+spécifications intégrant des effets temporels modifie
+aussi l’inférence. Dans le modèle à effets fixes temporels seuls (*Time FE*),
+aucune variable explicative ne demeure statistiquement significative
+après correction des écarts-types pour l’ensemble des régresseurs,
+ce qui montre l’importance de l’hétérogénéité individuelle. En revanche, dans le modèle à doubles effets fixes
+(*Two-Ways FE*), le logarithme de l’illiquidité d’Amihud
+reste significatif au seuil de 1 %. À l’inverse, le
+rendement passé voit son écart-type presque tripler et
+devient marginalement non significatif au seuil de 10 %, ce qui suggère
+que l’effet de levier observé sur les actions du Dow Jones est
+principalement porté par les phases de repli généralisé du marché plutôt
+que par des baisses purement idiosyncratiques.
+
+# Robustesse : illiquidité du mois précédent
+
+Le ratio d'Amihud est la moyenne mensuelle du rendement absolu journalier rapporté au volume échangé. Son numérateur augmente donc mécaniquement lorsque la volatilité du mois est forte. Pour savoir si l'illiquidité renseigne réellement sur le risque, les modèles sont réestimés avec l'illiquidité du mois précédent, puis en ajoutant la volatilité passée.
+
+```{r robustesse}
+estime <- function(f, modele, effet) plm(f, data = pdata, model = modele, effect = effet)
+mod_re_lag <- estime(vol_pct ~ lag_ret + neg_lag_ret + log_lag_amihud + vix_m + rate_10y + ret_mkt_m, "random", "individual")
+mod_tw_lag <- estime(vol_pct ~ lag_ret + neg_lag_ret + log_lag_amihud, "within", "twoways")
+mod_tw_dyn <- estime(vol_pct ~ lag_ret + neg_lag_ret + log_lag_amihud + lag_vol_pct, "within", "twoways")
+tab_dk(list("Effets aléatoires" = mod_re_lag, "Doubles effets fixes" = mod_tw_lag,
+            "Doubles effets + vol. passée" = mod_tw_dyn),
+       "Modèles avec illiquidité retardée et erreurs-types de Driscoll-Kraay entre parenthèses")
+```
+
+*Seuils : \*\*\* 1 %, \*\* 5 %, \* 10 %.*
+
+Dans le modèle à doubles effets fixes, le coefficient de l'illiquidité passe de 1,54 à 0,22 et n'est plus significatif (p = 0,638). Il ne le devient pas non plus lorsque la volatilité passée est ajoutée. Dans le modèle à effets aléatoires, il devient même négatif et significatif au seuil de 5 % (-1,13). Le lien positif observé le même mois ne traduit donc pas un effet de l'illiquidité sur la volatilité future : il provient au moins en partie de la construction du ratio. L'hypothèse 2 n'est pas soutenue de façon robuste.
+
+Le résultat relatif au VIX est en revanche stable (1,24 au lieu de 1,21). Le rendement passé reste négatif ; il n'est significatif qu'à 10 % sans la volatilité passée, et à 1 % lorsqu'elle est incluse. La volatilité passée a elle-même un effet positif marqué (0,25), ce qui confirme la persistance du risque. Cette dernière spécification combine effets fixes et variable dépendante retardée ; le biais de Nickell (1981) qui en résulte est limité ici par la longueur de la période (179 mois).
+
+# Test de stationnarité en panel
+
+```{r}
+vs <- c("vol_pct", "lag_ret", "log_amihud", "vix_m", "rate_10y", "ret_mkt_m")
+lb <- c("Volatilité", "Rendement passé", "Log(Amihud)", "VIX", "Taux à 10 ans", "Rendement du marché")
+pu <- lapply(vs, function(v) purtest(pdata[[v]], test = "madwu", exo = "intercept", lags = "AIC")$statistic)
+tableau(data.frame(Variable = lb, Statistique = nb(sapply(pu, function(t) unname(t$statistic)), 2),
+                   `p-value` = fp(sapply(pu, function(t) unname(t$p.value))), check.names = FALSE),
+        "Test de racine unitaire de Maddala-Wu", align = "lrr")
+```
+
+L'hypothèse de racine unitaire est rejetée pour toutes les variables, sauf pour le taux souverain à 10 ans. La non-stationnarité de cette série, liée aux longs cycles monétaires de la période, invite à interpréter son coefficient avec prudence. Pour les trois variables macro-financières, communes à toutes les entreprises, la dimension transversale n'apporte pas d'information supplémentaire et le test est seulement indicatif.
+
+# Synthèse et interprétation des modèles retenus
+
+```{r}
+tab_dk(list("Effets aléatoires" = mod_re, "Doubles effets fixes" = mod_fe_twoways),
+       "Synthèse des modèles retenus, avec erreurs-types de Driscoll-Kraay entre parenthèses")
+```
+
+**1. Justification des modèles retenus**
+
+Pour répondre pleinement à la problématique sans perdre d'information
+économique, nous retenons deux spécifications complémentaires estimées
+avec les écarts-types robustes de Driscoll et Kraay (1998) afin de
+corriger la dépendance transversale, l'hétéroscédasticité et
+l'autocorrélation. Le premier modèle retenu est le **modèle à effets
+aléatoires individuels (RE-DK)** : validé par les tests de Fisher, de
+Breusch-Pagan et d'Hausman, il constitue la spécification la plus
+efficace pour évaluer l'impact des variables macro-financières
+invariantes entre entreprises (VIX, taux à 10 ans, rendement du marché).
+
+Le second modèle retenu est le **modèle à doubles effets fixes
+(*Two-Ways FE-DK*)** : validé par le test de Fisher temporel et la chute
+drastique de la statistique de Pesaran CD, il permet d'absorber
+intégralement les chocs systémiques communs à chaque mois afin d'isoler
+le rôle des variables micro-financières propres à chaque titre.
+
+**2. Interprétation économique globale des résultats**
+
+La lecture conjointe de ces deux modèles montre que la volatilité des actions du
+Dow Jones est surtout liée aux conditions générales du marché. Sur
+le plan macro-financier (modèle RE-DK), seul l'indice de peur VIX exerce
+un effet hautement significatif au seuil de 1 % : une hausse de 1 point
+du VIX entraîne une augmentation moyenne de 1,21 point de pourcentage de la
+volatilité annualisée des actions, ce qui souligne le rôle du risque
+commun à l'ensemble du marché. À
+l'inverse, le taux souverain à 10 ans et le rendement global du marché
+perdent leur significativité une fois les chocs communs pris en compte
+dans les écarts-types.
+
+Sur le plan micro-financier (modèle *Two-Ways FE-DK*), l'illiquidité d'Amihud du même mois est positivement liée à la volatilité, mais ce lien ne résiste pas à l'utilisation de l'illiquidité du mois précédent. Il ne permet donc pas de conclure que la dégradation de la liquidité augmente le risque. Le rendement passé conserve le signe négatif attendu par la théorie de l'effet de levier, sans être significatif au seuil de 10 % dans ce modèle (p = 0,107). Sa significativité dépend de la spécification retenue.
+
+# Limites de l'étude et perspectives de recherche
+
+**Limites**
+
+Cette recherche comporte certaines limites méthodologiques et
+empiriques. Premièrement, elle se limite à des spécifications statiques
+qui ne captent pas la persistance temporelle de la volatilité
+(*volatility clustering*), mise en évidence par l'autocorrélation des
+résidus. Deuxièmement, bien que les doubles effets fixes et la
+correction de Driscoll-Kraay neutralisent les chocs communs et
+fiabilisent l'inférence, ils imposent une sensibilité homogène des
+entreprises aux chocs globaux, ignorant les réactions sectorielles
+différenciées. Troisièmement, l'échantillon suit la composition actuelle de l'indice et
+non sa composition historique, ce qui peut introduire un biais de
+sélection en faveur des entreprises qui ont réussi. Enfin, l'analyse économétrique repose uniquement sur la
+volatilité réalisée annualisée, laissant de côté les mesures de risque
+extrême (VaR, Expected Shortfall) et la non-stationnarité en niveau du
+taux souverain à 10 ans.
+
+**Perspectives**
+
+Plusieurs prolongements méthodologiques découlent directement des
+limites identifiées. Sur le plan économétrique, l'introduction de la
+volatilité retardée via des modèles de panel dynamique (Arellano-Bond,
+Blundell-Bond) ou des spécifications ARDL en panel (estimateur *Pooled
+Mean Group* de Pesaran, Shin et Smith, 1999) permettrait de capturer la
+persistance temporelle du risque et de dissocier les ajustements de
+court terme des équilibres de long terme. Par ailleurs, l'usage
+d'estimateurs à facteurs communs hétérogènes (CCE de Pesaran, 2006)
+offrirait la possibilité d'autoriser une sensibilité propre à chaque
+secteur face aux chocs macro-financiers globaux. Sur le plan empirique,
+cette recherche gagnerait à exploiter les mesures de risque extrême
+(semi-déviation baissière, Value-at-Risk et Expected Shortfall) au sein
+de modèles de régression quantile en panel afin d'analyser le
+comportement des déterminants lors des crises. Enfin, l'élargissement de
+l'échantillon à d'autres indices internationaux (S&P 500, Euro Stoxx ou
+marchés émergents) ainsi que la comparaison avec des modèles de
+volatilité conditionnelle (GJR-GARCH, EGARCH) permettraient de tester la
+robustesse externe de ces résultats.
+
+# Conclusion
+
+Cette étude examine dans quelle mesure les facteurs micro et
+macro-financiers déterminent la volatilité des 30 actions du Dow Jones
+entre 2010 et 2024, en neutralisant l'hétérogénéité des entreprises et
+les chocs communs via des modèles à doubles effets fixes (*Two-Ways FE*)
+et la correction de Driscoll-Kraay. Les résultats montrent que la
+volatilité est avant tout liée au risque commun mesuré par le VIX. Le
+taux souverain à 10 ans et le rendement du marché ne sont pas
+significatifs une fois la dépendance transversale prise en compte.
+L'illiquidité d'Amihud est positivement associée à la volatilité du même
+mois, mais ce lien disparaît avec l'illiquidité du mois précédent : il ne
+peut pas être interprété comme un effet de l'illiquidité sur le risque.
+L'effet des rendements passés est négatif, mais fragile. Sur le plan méthodologique, les tests confirment
+une forte hétérogénéité sectorielle, le rôle décisif des effets fixes
+temporels pour absorber les chocs communs aux titres, et l'importance de
+corriger les écarts-types pour éviter des conclusions erronées. Enfin,
+la persistance d'une forte autocorrélation sérielle dans les résidus
+invite à prolonger ce travail par des modèles de panel dynamique.
+
+# Références
+
+1.  Amihud, Y. (2002). Illiquidity and stock returns: Cross-section and
+    time-series effects. *Journal of Financial Markets, 5*(1), 31-56.
+
+2.  Andersen, T. G., Bollerslev, T., Diebold, F. X., & Labys, P. (2001).
+    The distribution of realized exchange rate volatility. *Journal of
+    the American Statistical Association, 96*(453), 42-55.
+
+3.  Andersen, T. G., Bollerslev, T., Diebold, F. X., & Labys, P. (2003).
+    Modeling and forecasting realized volatility. *Econometrica, 71*(2),
+    579-625.
+
+4.  Arellano, M., & Bond, S. (1991). Some tests of specification for
+    panel data: Monte Carlo evidence and an application to employment
+    equations. *The Review of Economic Studies, 58*(2), 277-297.
+
+5.  Bekaert, G., & Hoerova, M. (2014). The VIX, the variance premium and
+    stock market volatility. *Journal of Econometrics, 183*(2), 181-192.
+
+6.  Bekaert, G., Hodrick, R. J., & Zhang, X. (2012). Aggregate
+    idiosyncratic volatility. *Journal of Financial and Quantitative
+    Analysis, 47*(6), 1155-1185.
+
+7.  Bernanke, B. S., & Kuttner, K. N. (2005). What explains the stock
+    market's reaction to Federal Reserve policy? *The Journal of
+    Finance, 60*(3), 1221-1257.
+
+8.  Black, F. (1976). Studies of stock price volatility changes.
+    *Proceedings of the 1976 Meetings of the American Statistical
+    Association, Business and Economic Statistics Section*, 177-181.
+
+9.  Bloom, N. (2009). The impact of uncertainty shocks. *Econometrica,
+    77*(3), 623-685.
+
+10. Blundell, R., & Bond, S. (1998). Initial conditions and moment
+    restrictions in dynamic panel data models. *Journal of Econometrics,
+    87*(1), 115-143.
+
+11. Campbell, J. Y. (1987). Stock returns and the term structure.
+    *Journal of Financial Economics, 18*(2), 373-399.
+
+12. Campbell, J. Y., & Hentschel, L. (1992). No news is good news: An
+    asymmetric model of changing volatility in stock returns. *Journal
+    of Financial Economics, 31*(3), 281-318.
+
+13. Campbell, J. Y., Lettau, M., Malkiel, B. G., & Xu, Y. (2001). Have
+    individual stocks become more volatile? An empirical exploration of
+    idiosyncratic risk. *The Journal of Finance, 56*(1), 1-43.
+
+14. Chen, N.-F., Roll, R., & Ross, S. A. (1986). Economic forces and the
+    stock market. *The Journal of Business, 59*(3), 383-403.
+
+15. Chordia, T., Roll, R., & Subrahmanyam, A. (2001). Market liquidity
+    and trading activity. *The Journal of Finance, 56*(2), 501-530.
+
+16. Christie, A. A. (1982). The stochastic behavior of common stock
+    variances: Value, leverage and interest rate effects. *Journal of
+    Financial Economics, 10*(4), 407-432.
+
+17. Driscoll, J. C., & Kraay, A. C. (1998). Consistent covariance matrix
+    estimation with spatially dependent panel data. *The Review of
+    Economics and Statistics, 80*(4), 549-560.
+
+18. Engle, R. F. (1982). Autoregressive conditional heteroscedasticity
+    with estimates of the variance of United Kingdom inflation.
+    *Econometrica, 50*(4), 987-1007.
+
+19. French, K. R., Schwert, G. W., & Stambaugh, R. F. (1987). Expected
+    stock returns and volatility. *Journal of Financial Economics,
+    19*(1), 3-29.
+
+20. Glosten, L. R., Jagannathan, R., & Runkle, D. E. (1993). On the
+    relation between the expected value and the volatility of the
+    nominal excess return on stocks. *The Journal of Finance, 48*(5),
+    1779-1801.
+
+21. Glosten, L. R., & Milgrom, P. R. (1985). Bid, ask and transaction
+    prices in a specialist market with heterogeneously informed traders.
+    *Journal of Financial Economics, 14*(1), 71-100.
+
+23. Kyle, A. S. (1985). Continuous auctions and insider trading.
+    *Econometrica, 53*(6), 1315-1335.
+
+24. Mandelbrot, B. (1963). The variation of certain speculative prices.
+    *The Journal of Business, 36*(4), 394-419.
+
+25. Nelson, D. B. (1991). Conditional heteroskedasticity in asset
+    returns: A new approach. *Econometrica, 59*(2), 347-370.
+
+26. Newey, W. K., & West, K. D. (1987). A simple, positive
+    semi-definite, heteroskedasticity and autocorrelation consistent
+    covariance matrix. *Econometrica, 55*(3), 703-708.
+
+27. Nickell, S. (1981). Biases in dynamic models with fixed effects.
+    *Econometrica, 49*(6), 1417-1426.
+
+28. Pesaran, M. H. (2006). Estimation and inference in large
+    heterogeneous panels with a multifactor error structure.
+    *Econometrica, 74*(4), 967-1012.
+
+28. Pesaran, M. H., Shin, Y., & Smith, R. P. (1999). Pooled mean group
+    estimation of dynamic heterogeneous panels. *Journal of the American
+    Statistical Association, 94*(446), 621-634.
+
+29. Rigobon, R., & Sack, B. (2004). The impact of monetary policy on
+    asset prices. *Journal of Monetary Economics, 51*(8), 1553-1575.
+
+30. Ross, S. A. (1976). The arbitrage theory of capital asset pricing.
+    *Journal of Economic Theory, 13*(3), 341-360.
+
+31. Schwert, G. W. (1989). Why does stock market volatility change over
+    time? *The Journal of Finance, 44*(5), 1115-1153.
+
+32. Sharpe, W. F. (1964). Capital asset prices: A theory of market
+    equilibrium under conditions of risk. *The Journal of Finance,
+    19*(3), 425-442.
+
+33. Whaley, R. E. (2000). The investor fear gauge. *The Journal of
+    Portfolio Management, 26*(3), 12-17.
+
+34. Whaley, R. E. (2009). Understanding the VIX. *The Journal of
+    Portfolio Management, 35*(3), 98-105.
